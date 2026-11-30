@@ -36,15 +36,6 @@ function evictOldest(): void {
   }
 }
 
-function cleanExpired(): void {
-  const now = Date.now();
-  for (const [key, entry] of memoryCache.entries()) {
-    if (now - entry.timestamp > entry.ttl) {
-      memoryCache.delete(key);
-    }
-  }
-}
-
 export function getCached<T>(key: string): T | null {
   const entry = memoryCache.get(key) as CacheEntry<T> | undefined;
   
@@ -86,16 +77,4 @@ export function cacheSearchResult<T>(params: Record<string, unknown>, data: T): 
 export function getCachedSearchResult<T>(params: Record<string, unknown>): T | null {
   const key = generateKey('search', params);
   return getCached<T>(key);
-}
-
-export function clearCache(): void {
-  memoryCache.clear();
-}
-
-export function getCacheStats(): { size: number; maxSize: number } {
-  cleanExpired();
-  return {
-    size: memoryCache.size,
-    maxSize: MAX_CACHE_SIZE
-  };
 }
