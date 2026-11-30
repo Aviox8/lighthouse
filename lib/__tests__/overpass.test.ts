@@ -3,8 +3,10 @@ import {
   buildMultiTypeQuery,
   buildOverpassQuery,
   executeQuery,
+  extractType,
   MAX_RESULTS,
 } from '@/lib/overpass';
+import { ASSET_TYPE_MAP } from '@/lib/types';
 
 function mockResponse(
   data: unknown,
@@ -40,6 +42,19 @@ describe('buildOverpassQuery', () => {
     expect(query).toContain('Acme \\"Air\\"\\\\Ops');
   });
 
+  it('escapes regex metacharacters so an operator cannot widen the filter', () => {
+    // Without escaping, `.*` would match every operator in the area.
+    const query = buildOverpassQuery('airport', bbox, '.*');
+    expect(query).toContain('"\\.\\*"');
+    expect(query).not.toContain('"~".*"');
+  });
+
+  it('escapes regex metacharacters in operator-only queries', () => {
+    const query = buildMultiTypeQuery(bbox, 'Acme (UK) Ltd.');
+    expect(query).toContain('\\(UK\\)');
+    expect(query).toContain('Ltd\\.');
+  });
+
   it('supports area-based queries', () => {
     const query = buildOverpassQuery('airport', bbox, null, 3600000000);
     expect(query).toContain('(area:3600000000)');
@@ -55,6 +70,78 @@ describe('buildMultiTypeQuery', () => {
     );
     expect(query).toContain('Acme \\"Air\\"');
     expect(query).toContain(`out center ${MAX_RESULTS};`);
+  });
+});
+
+describe('extractType', () => {
+  // Regression: every result used to be typed "infrastructure" unless it hit a
+  // short hard-coded list, so a search for schools returned "infrastructure".
+  it('labels a school as a school', () => {
+    expect(extractType({ amenity: 'school' })).toBe('school');
+  });
+
+  it('names generators by their source', () => {
+    expect(extractType({ power: 'generator', 'generator:source': 'solar' })).toBe(
+      'solar',
+    );
+    expect(extractType({ power: 'generator', 'generator:source': 'hydro' })).toBe(
+      'hydroelectric',
+    );
+  });
+
+  it('names places of worship by religion', () => {
+    expect(extractType({ amenity: 'place_of_worship', religion: 'muslim' })).toBe(
+      'mosque',
+    );
+    expect(extractType({ amenity: 'place_of_worship' })).toBe(
+      'place_of_worship',
+    );
+  });
+
+  it('distinguishes metro stations from heavy rail', () => {
+    expect(extractType({ railway: 'station', station: 'subway' })).toBe('metro');
+    expect(extractType({ railway: 'station' })).toBe('train_station');
+  });
+
+  it('never returns an unknown type for a catalog tag set', () => {
+    // Every catalog entry's own tags must map to a real catalog key (aliases
+    // that share tags with a canonical type are allowed to resolve there).
+    const configs = Object.entries(ASSET_TYPE_MAP);
+    const infrastructure: string[] = [];
+
+    for (const [key, config] of configs) {
+      const tagSets = Array.isArray(config.osmTags)
+        ? config.osmTags
+        : [config.osmTags];
+
+      for (const tagSet of tagSets) {
+        const tags: Record<string, string> = {};
+        for (const [tagKey, tagValue] of Object.entries(tagSet)) {
+          tags[tagKey] = Array.isArray(tagValue) ? tagValue[0] : tagValue;
+        }
+        const result = extractType(tags);
+        if (result === 'infrastructure') infrastructure.push(key);
+      }
+    }
+
+    expect(infrastructure).toEqual([]);
+  });
+
+  it('honours the requested type when the tags match it', () => {
+    // A radio tower and a telecom tower share OSM tags; the query decides.
+    const radioTower = { man_made: 'tower', 'tower:type': 'communication' };
+    expect(extractType(radioTower, 'radio_tower')).toBe('radio_tower');
+    expect(extractType(radioTower, 'telecom')).toBe('telecom');
+    expect(extractType(radioTower)).toBe('telecom');
+  });
+
+  it('ignores a requested type the tags do not match', () => {
+    expect(extractType({ amenity: 'school' }, 'power_plant')).toBe('school');
+  });
+
+  it('falls back to building, then infrastructure', () => {
+    expect(extractType({ building: 'yes' })).toBe('building');
+    expect(extractType({})).toBe('infrastructure');
   });
 });
 

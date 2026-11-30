@@ -90,6 +90,15 @@ function escapeOverpassString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+/**
+ * Operator values are interpolated into an Overpass *regular expression*.
+ * Quotes alone are not enough: `operator:.*` would match every operator in the
+ * area. Escape regex metacharacters so the value matches literally.
+ */
+function escapeOverpassRegex(value: string): string {
+  return escapeOverpassString(value).replace(/[.*+?^${}()|[\]|]/g, '\\$&');
+}
+
 function buildTagFilter(osmTags: Record<string, string | string[]>): string {
   const filters: string[] = [];
   
@@ -122,7 +131,7 @@ export function buildOverpassQuery(
   
   let operatorFilter = '';
   if (operator) {
-    operatorFilter = `["operator"~"${escapeOverpassString(operator)}",i]`;
+    operatorFilter = `["operator"~"${escapeOverpassRegex(operator)}",i]`;
   }
 
   let locationFilter = '';
@@ -175,7 +184,7 @@ export function buildMultiTypeQuery(
   const query = `
 [out:json][timeout:9][maxsize:50000000];
 (
-  nwr["operator"~"${escapeOverpassString(operator)}",i]${locationFilter};
+  nwr["operator"~"${escapeOverpassRegex(operator)}",i]${locationFilter};
 );
 out center ${MAX_RESULTS};
 `.trim();
@@ -260,7 +269,7 @@ function getResultWarning(remark: string): string {
   return 'Overpass returned a partial-response warning; results may be incomplete.';
 }
 
-export async function executeQuery(query: string): Promise<OverpassQueryResult> {
+export async function executeQuery(query: string, options: { preferredType?: string | null } = {}): Promise<OverpassQueryResult> {
   let lastError: Error | null = null;
   const startedAt = Date.now();
   const endpoints = getOverpassEndpoints();
@@ -293,6 +302,12 @@ export async function executeQuery(query: string): Promise<OverpassQueryResult> 
           }
         } else {
           lastError = new Error(`API request failed with status ${response.status}`);
+          // A 5xx from a mirror means that mirror is down, not that the query
+          // is wrong. Tag it so the route can answer "upstream unavailable"
+          // instead of the generic "unexpected error".
+          if (response.status >= 500) {
+            lastError.name = 'OverpassUnavailable';
+          }
           if (response.status === 401 || response.status === 403) {
             console.warn(`${label} rejected the API key (${response.status}); check OVERPASS_CH_KEY`);
           }
@@ -332,7 +347,7 @@ export async function executeQuery(query: string): Promise<OverpassQueryResult> 
           return {
             id: `${el.type}/${el.id}`,
             name: extractName(tags),
-            type: extractType(tags),
+            type: extractType(tags, options.preferredType),
             operator: tags.operator || null,
             lat,
             lon,
@@ -369,37 +384,212 @@ function extractName(tags: Record<string, string>): string {
          'Unnamed';
 }
 
-function extractType(tags: Record<string, string>): string {
-  if (tags['tower:type']) return `tower:${tags['tower:type']}`;
-  if (tags.building === 'data_centre') return 'data_center';
-  if (tags.power === 'plant') return 'power_plant';
-  if (tags.power === 'substation') return 'substation';
-  if (tags.power === 'generator') {
-    if (tags['generator:source']) return tags['generator:source'];
-    return 'generator';
+/* ---------------------------------------------------------------------------
+   Result typing
+
+   The label on a result must be drawn from the same catalog that builds the
+   query, otherwise a search for "schools" returns features typed
+   "infrastructure". These rules are ordered: a specific tag wins over a
+   general one, so `power=generator` + `generator:source=solar` reads "solar"
+   rather than "power plant".
+   ------------------------------------------------------------------------- */
+
+/** Tags that name an asset unambiguously, keyed to their catalog type. */
+const TYPED_TAGS: Array<[string, string, string]> = [
+  ['building', 'data_centre', 'data_center'],
+  ['power', 'plant', 'power_plant'],
+  ['power', 'substation', 'substation'],
+  ['aeroway', 'aerodrome', 'airport'],
+  ['aeroway', 'helipad', 'helipad'],
+  ['aeroway', 'runway', 'runway'],
+  ['aeroway', 'taxiway', 'taxiway'],
+  ['aeroway', 'terminal', 'terminal'],
+  ['aeroway', 'hangar', 'hangar'],
+  ['man_made', 'communications_tower', 'cell_tower'],
+  ['man_made', 'mast', 'mast'],
+  ['man_made', 'antenna', 'antenna'],
+  ['man_made', 'pipeline', 'pipeline'],
+  ['man_made', 'lighthouse', 'lighthouse'],
+  ['man_made', 'water_tower', 'water_tower'],
+  ['man_made', 'storage_tank', 'storage_tank'],
+  ['man_made', 'silo', 'silo'],
+  ['man_made', 'chimney', 'chimney'],
+  ['man_made', 'cooling_tower', 'cooling_tower'],
+  ['man_made', 'crane', 'crane'],
+  ['man_made', 'windmill', 'windmill'],
+  ['man_made', 'gasometer', 'gasometer'],
+  ['man_made', 'bunker', 'bunker'],
+  ['man_made', 'mineshaft', 'mine'],
+  ['landuse', 'port', 'port'],
+  ['landuse', 'railway', 'railyard'],
+  ['landuse', 'military', 'military'],
+  ['landuse', 'industrial', 'industrial'],
+  ['landuse', 'quarry', 'quarry'],
+  ['landuse', 'landfill', 'landfill'],
+  ['landuse', 'cemetery', 'cemetery'],
+  ['building', 'warehouse', 'warehouse'],
+  ['building', 'industrial', 'factory'],
+  ['amenity', 'prison', 'prison'],
+  ['amenity', 'hospital', 'hospital'],
+  ['amenity', 'embassy', 'embassy'],
+  ['amenity', 'school', 'school'],
+  ['amenity', 'university', 'university'],
+  ['amenity', 'college', 'college'],
+  ['amenity', 'stadium', 'stadium'],
+  ['amenity', 'fire_station', 'fire_station'],
+  ['amenity', 'police', 'police'],
+  ['amenity', 'courthouse', 'courthouse'],
+  ['amenity', 'bank', 'bank'],
+  ['amenity', 'atm', 'atm'],
+  ['amenity', 'fuel', 'fuel'],
+  ['amenity', 'charging_station', 'charging_station'],
+  ['amenity', 'parking', 'parking'],
+  ['amenity', 'library', 'library'],
+  ['amenity', 'museum', 'museum'],
+  ['amenity', 'theatre', 'theatre'],
+  ['amenity', 'cinema', 'cinema'],
+  ['amenity', 'hotel', 'hotel'],
+  ['amenity', 'pharmacy', 'pharmacy'],
+  ['amenity', 'clinic', 'clinic'],
+  ['amenity', 'dentist', 'dentist'],
+  ['amenity', 'veterinary', 'veterinary'],
+  ['amenity', 'post_office', 'post_office'],
+  ['amenity', 'place_of_worship', 'place_of_worship'],
+  ['amenity', 'marketplace', 'marketplace'],
+  ['amenity', 'recycling', 'recycling'],
+  ['waterway', 'dam', 'dam'],
+  ['waterway', 'waterfall', 'waterfall'],
+  ['historic', 'castle', 'castle'],
+  ['historic', 'fort', 'fort'],
+  ['historic', 'ruins', 'ruins'],
+  ['historic', 'monument', 'monument'],
+  ['historic', 'memorial', 'memorial'],
+  ['tourism', 'hotel', 'hotel'],
+  ['tourism', 'attraction', 'attraction'],
+  ['leisure', 'stadium', 'stadium'],
+  ['leisure', 'park', 'park'],
+  ['leisure', 'playground', 'playground'],
+];
+
+/** `railway=station` means metro or heavy rail depending on the station tag. */
+function railwayType(tags: Record<string, string>): string | null {
+  if (tags.railway === 'station') {
+    return tags.station === 'subway' ? 'metro' : 'train_station';
   }
-  if (tags.aeroway === 'aerodrome') return 'airport';
-  if (tags.aeroway === 'helipad') return 'helipad';
-  if (tags.man_made === 'tower') return 'tower';
-  if (tags.man_made === 'communications_tower') return 'cell_tower';
-  if (tags.man_made === 'surveillance' && tags['surveillance:type'] === 'camera') return 'surveillance_camera';
-  if (tags.man_made === 'surveillance') return 'surveillance';
-  if (tags.man_made === 'antenna') return 'antenna';
-  if (tags.man_made === 'mast') return 'mast';
-  if (tags.man_made === 'pipeline') return 'pipeline';
-  if (tags.landuse === 'port') return 'port';
-  if (tags.harbour) return 'harbour';
-  if (tags.building === 'warehouse') return 'warehouse';
-  if (tags.landuse === 'railway') return 'railyard';
-  if (tags.landuse === 'military') return 'military';
-  if (tags.landuse === 'industrial') return 'industrial';
-  if (tags.amenity === 'prison') return 'prison';
-  if (tags.amenity === 'hospital') return 'hospital';
-  if (tags.amenity === 'embassy') return 'embassy';
-  if (tags.waterway === 'dam') return 'dam';
-  if (tags.building === 'industrial') return 'factory';
+  if (tags.railway === 'halt') return 'halt';
+  if (tags.railway === 'tram_stop') return 'tram_stop';
+  if (tags.railway === 'level_crossing') return 'level_crossing';
+  return null;
+}
+
+/** Aerodrome subtypes whose catalog keys are more specific than "airport". */
+function aerodromeType(tags: Record<string, string>): string | null {
+  if (tags.aerodrome === 'military') return 'airfield';
+  return null;
+}
+
+/** Map a `generator:source` value to its catalog key (hydro → hydroelectric). */
+const GENERATOR_TYPES: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const [type, config] of Object.entries(ASSET_TYPE_MAP)) {
+    const tagSets = Array.isArray(config.osmTags) ? config.osmTags : [config.osmTags];
+    for (const tagSet of tagSets) {
+      if (tagSet.power === 'generator' && typeof tagSet['generator:source'] === 'string') {
+        map[tagSet['generator:source']] = type;
+      }
+    }
+  }
+  return map;
+})();
+
+/** Map a `religion` value to its catalog key (muslim → mosque). */
+const RELIGION_TYPES: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const [type, config] of Object.entries(ASSET_TYPE_MAP)) {
+    const tagSets = Array.isArray(config.osmTags) ? config.osmTags : [config.osmTags];
+    for (const tagSet of tagSets) {
+      if (tagSet.amenity === 'place_of_worship' && typeof tagSet.religion === 'string') {
+        map[tagSet.religion] = type;
+      }
+    }
+  }
+  return map;
+})();
+
+/** True when an element's tags satisfy the requested type's own tag filters. */
+function matchesType(tags: Record<string, string>, type: string): boolean {
+  const config = ASSET_TYPE_MAP[type];
+  if (!config) return false;
+  const tagSets = Array.isArray(config.osmTags) ? config.osmTags : [config.osmTags];
+  return tagSets.some((tagSet) =>
+    Object.entries(tagSet).every(([key, value]) =>
+      Array.isArray(value) ? value.includes(tags[key]) : tags[key] === value,
+    ),
+  );
+}
+
+export function extractType(tags: Record<string, string>, preferredType?: string | null): string {
+  // A search for `type:radio_tower` should label its results "radio_tower",
+  // even though a radio tower and a telecom tower share OSM tags.
+  if (preferredType && matchesType(tags, preferredType)) return preferredType;
+
+  // Towers are typed by their purpose, not just their construction.
+  if (tags['tower:type']) {
+    const towerType = tags['tower:type'];
+    if (towerType === 'communication' || towerType === 'telecommunications') {
+      return 'telecom';
+    }
+    const candidate = `${towerType}_tower`;
+    if (ASSET_TYPE_MAP[candidate]) return candidate;
+    if (towerType === 'bell') return 'bell_tower';
+    if (towerType === 'clock') return 'clock_tower';
+    return 'tower';
+  }
+
+  // Generators are named by their fuel or source: solar, wind, nuclear, coal.
+  if (tags.power === 'generator') {
+    const source = tags['generator:source'];
+    if (source && GENERATOR_TYPES[source]) return GENERATOR_TYPES[source];
+    return 'power_plant';
+  }
+
+  // Places of worship are named by religion: mosque, church, temple.
+  if (tags.amenity === 'place_of_worship') {
+    return RELIGION_TYPES[tags.religion] ?? 'place_of_worship';
+  }
+
+  const railway = railwayType(tags);
+  if (railway) return railway;
+
+  const aerodrome = aerodromeType(tags);
+  if (aerodrome) return aerodrome;
+
+  if (tags.man_made === 'tower' || tags.man_made === 'communications_tower') {
+    return 'tower';
+  }
+
+  for (const [key, value, type] of TYPED_TAGS) {
+    if (tags[key] === value) return type;
+  }
+
+  // Surveillance cameras are tagged either by type or by a blanket man_made.
+  if (tags.man_made === 'surveillance') return 'surveillance_camera';
+
+  // Fall back to any catalog key whose primary tag matches exactly. This keeps
+  // the list above short while still labelling the long tail correctly.
+  for (const [type, config] of Object.entries(ASSET_TYPE_MAP)) {
+    const tagSets = Array.isArray(config.osmTags) ? config.osmTags : [config.osmTags];
+    for (const tagSet of tagSets) {
+      const entries = Object.entries(tagSet);
+      if (entries.length !== 1) continue;
+      const [key, value] = entries[0];
+      if (Array.isArray(value)) continue;
+      if (tags[key] === value) return type;
+    }
+  }
+
   if (tags.building) return 'building';
-  
+
   return 'infrastructure';
 }
 
