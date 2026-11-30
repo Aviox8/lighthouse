@@ -10,8 +10,17 @@ export const maxDuration = 30;
 
 export async function POST(request: NextRequest): Promise<NextResponse<SearchResult | SearchError>> {
   try {
-    const body = await request.json();
-    const query = body.query;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: 'Request body must be valid JSON', code: 'INVALID_JSON' },
+        { status: 400 }
+      );
+    }
+
+    const query = (body as { query?: unknown } | null)?.query;
 
     if (!query || typeof query !== 'string') {
       return NextResponse.json(
@@ -129,11 +138,31 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
           { status: 429 }
         );
       }
-      
+
+      // The geocoder queue is saturated: this is temporary backpressure, not a
+      // bug, so 503 with Retry-After tells clients to come back rather than to
+      // give up.
+      if (error.message.includes('Geocoder busy')) {
+        return NextResponse.json(
+          { error: 'Geocoder is busy. Please retry in a few seconds.', code: 'GEOCODER_BUSY' },
+          { status: 503, headers: { 'Retry-After': '3' } }
+        );
+      }
+
       if (error.message.includes('aborted') || error.message.includes('timeout')) {
         return NextResponse.json(
           { error: 'Request timed out. Try a smaller search area.', code: 'TIMEOUT' },
           { status: 504 }
+        );
+      }
+
+      // Every Overpass mirror returned a server error: the upstream is down,
+      // not the client's query. Saying "unexpected error" would blame a
+      // request that was perfectly valid.
+      if (error.name === 'OverpassUnavailable') {
+        return NextResponse.json(
+          { error: 'The OpenStreetMap data service is temporarily unavailable. Please retry shortly.', code: 'UPSTREAM_UNAVAILABLE' },
+          { status: 503 }
         );
       }
     }
