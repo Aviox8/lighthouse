@@ -67,11 +67,43 @@ function json(
 }
 
 /**
+ * This route spends the deployment's Mapillary token, so it must not become a
+ * free proxy for other sites. Browsers send `Sec-Fetch-Site`; same-origin UI
+ * calls are allowed and cross-site embedding is refused. Requests with no
+ * browser provenance (curl, server-to-server, health checks) pass, because
+ * they are not the abuse case and blocking them would break scripted use.
+ */
+function isCrossSiteRequest(request: NextRequest): boolean {
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (fetchSite) {
+    return fetchSite === "cross-site";
+  }
+
+  // Older browsers omit Sec-Fetch-Site; fall back to Origin/Referer comparison.
+  const origin = request.headers.get("origin") || request.headers.get("referer");
+  if (!origin) return false;
+
+  try {
+    return new URL(origin).host !== request.nextUrl.host;
+  } catch {
+    // A malformed Origin is suspicious, not a same-origin call.
+    return true;
+  }
+}
+
+/**
  * Nearest street-level image for an asset. The Mapillary token stays on the
  * server; without it this endpoint degrades to the public deep link, which is
  * still useful and never breaks the map.
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json(
+      { error: "This endpoint is for Lighthouse itself", code: "CROSS_SITE" },
+      { status: 403 },
+    );
+  }
+
   const latParam = request.nextUrl.searchParams.get("lat");
   const lonParam = request.nextUrl.searchParams.get("lon");
 
