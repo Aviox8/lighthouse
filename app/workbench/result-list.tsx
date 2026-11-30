@@ -12,7 +12,6 @@ interface ResultListProps {
   filterType: string | null;
   truncated: boolean | undefined;
   loading: boolean;
-  onLoadMore?: () => void;
 }
 
 export default function ResultList({
@@ -23,7 +22,6 @@ export default function ResultList({
   filterType,
   truncated,
   loading,
-  onLoadMore,
 }: ResultListProps) {
   const filtered = results.filter((r) => {
     if (filterType && r.type !== filterType) return false;
@@ -96,7 +94,7 @@ export default function ResultList({
           ))}
         </div>
 
-        {truncated && !onLoadMore && (
+        {truncated && (
           <div className="results-warning" role="note">
             <AlertTriangle
               className="results-warning-icon"
@@ -110,17 +108,6 @@ export default function ResultList({
               operator) for full coverage.
             </span>
           </div>
-        )}
-
-        {truncated && onLoadMore && (
-          <button
-            type="button"
-            className="results-load-more"
-            disabled={loading}
-            onClick={onLoadMore}
-          >
-            Show more results
-          </button>
         )}
       </div>
     </div>

@@ -37,10 +37,19 @@ export default function Filters({
   }, [searchResult]);
 
   const parsed = searchResult?.query;
-  const nearLabel = parsed?.near
-    ? parsed.near.replace(/_/g, " ")
-    : searchResult?.results[0]?.name || "—";
+  // Show the searched scope, never an individual result. `buildLocationQuery`
+  // reads exactly one anchor plus an optional country, so mirror that here.
+  const anchor = parsed?.near || parsed?.region;
+  const nearLabel =
+    [anchor, parsed?.country]
+      .filter(Boolean)
+      .join(", ")
+      .replace(/_/g, " ") || "—";
   const radiusLabel = parsed?.radius || 0;
+  // A radius only means something around a point. Region/country searches use
+  // the polygon's own bounds, so editing a radius there would be a no-op and
+  // misleading.
+  const canEditRadius = Boolean(parsed?.near && onRadiusCommit);
 
   const handleClearFilters = useCallback(() => {
     onOperatorChange(null);
@@ -171,8 +180,12 @@ export default function Filters({
 
       <section className="filters-section">
         <div className="filters-header">
-          <span className="filters-title">Radius search</span>
-          <span className="filters-count">{radiusLabel} km</span>
+          <span className="filters-title">
+            {canEditRadius ? "Radius search" : "Scope"}
+          </span>
+          {canEditRadius && (
+            <span className="filters-count">{radiusLabel} km</span>
+          )}
         </div>
         <div className="filters-list">
           <div className="filter-item" style={{ cursor: "default" }}>
@@ -181,30 +194,39 @@ export default function Filters({
                 <span className="param-key">Place</span>
                 <span className="param-value">{nearLabel}</span>
               </div>
-              <div className="query-param radius-param">
-                <span className="param-key">Radius</span>
-                <div className="radius-input-wrapper">
-                  <input
-                    className="radius-input"
-                    type="number"
-                    min="1"
-                    max="500"
-                    step="1"
-                    value={radiusValue || radiusLabel}
-                    onChange={(e) => setRadiusValue(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        commitRadius();
-                      }
-                    }}
-                    onBlur={commitRadius}
-                    placeholder={radiusLabel.toString()}
-                    aria-label="Radius in kilometres (1 to 500)"
-                    title="Radius is in kilometres — Enter commits a new radius token to the query"
-                  />
-                  <span className="radius-unit">km</span>
+              {canEditRadius ? (
+                <div className="query-param radius-param">
+                  <span className="param-key">Radius</span>
+                  <div className="radius-input-wrapper">
+                    <input
+                      className="radius-input"
+                      type="number"
+                      min="1"
+                      max="500"
+                      step="1"
+                      value={radiusValue || radiusLabel}
+                      onChange={(e) => setRadiusValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          commitRadius();
+                        }
+                      }}
+                      onBlur={commitRadius}
+                      placeholder={radiusLabel.toString()}
+                      aria-label="Radius in kilometres (1 to 500)"
+                      title="Radius is in kilometres — Enter commits a new radius token to the query"
+                    />
+                    <span className="radius-unit">km</span>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="query-param">
+                  <span className="param-key">Radius</span>
+                  <span className="param-value">
+                    Not used — this search is bounded by the place outline.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
