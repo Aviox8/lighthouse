@@ -1,8 +1,7 @@
-import { GeoResult } from './types';
+﻿import { GeoResult } from './types';
 
 const NOMINATIM_BASE = 'https://nominatim.openstreetmap.org';
 const USER_AGENT = 'Lighthouse/1.0 (+https://github.com/Aviox8/lighthouse)';
-const NOMINATIM_API = '/api/nominatim'; // Client-side proxy
 const TIMEOUT_MS = 7000;
 
 // Optional keyed geocoding instance (overpass.ch, Nominatim compatible).
@@ -13,17 +12,28 @@ function getKeyedNominatimBase(): string | null {
   return key ? `${OVERPASS_CH_BASE}/${encodeURIComponent(key)}/nominatim` : null;
 }
 
-// Detect if running on server or client
-const isServer = typeof window === 'undefined';
-
 // Server-side rate limiter for Nominatim (1 request per second).
-// Queue callers so concurrent requests cannot bypass the interval.
+// Queue callers so concurrent requests cannot bypass the interval, but bound
+// the queue: a request that would wait longer than the serverless budget fails
+// fast with a clear error instead of being killed mid-flight.
 let lastNominatimRequest = 0;
 let nominatimQueue: Promise<void> = Promise.resolve();
+let nominatimQueueDepth = 0;
 const NOMINATIM_MIN_INTERVAL = 1000;
+const MAX_QUEUE_DEPTH = 8;
+const MAX_QUEUE_WAIT_MS = 6000;
 
 async function waitForRateLimit(): Promise<void> {
-  if (!isServer) return;
+  if (nominatimQueueDepth >= MAX_QUEUE_DEPTH) {
+    throw new Error('Geocoder busy: too many queued lookups');
+  }
+
+  const queuedAhead = nominatimQueueDepth;
+  if (queuedAhead * NOMINATIM_MIN_INTERVAL > MAX_QUEUE_WAIT_MS) {
+    throw new Error('Geocoder busy: queue wait exceeds budget');
+  }
+
+  nominatimQueueDepth += 1;
 
   const run = nominatimQueue.then(async () => {
     const now = Date.now();
@@ -37,7 +47,9 @@ async function waitForRateLimit(): Promise<void> {
     lastNominatimRequest = Date.now();
   });
 
-  nominatimQueue = run.catch(() => undefined);
+  nominatimQueue = run.catch(() => undefined).finally(() => {
+    nominatimQueueDepth = Math.max(0, nominatimQueueDepth - 1);
+  });
   await run;
 }
 
@@ -101,29 +113,14 @@ async function readNominatimJson(response: Response): Promise<NominatimResponse[
 }
 
 /**
- * Search Nominatim. On the server the keyed overpass.ch instance is preferred
- * (it allows 300 requests/min, so no 1 req/s throttle), with the public
- * Nominatim kept as a fallback. In the browser this goes through the proxy.
+ * Search Nominatim. The keyed overpass.ch instance is preferred (it allows
+ * 300 requests/min, so no 1 req/s throttle), with public Nominatim as a
+ * fallback behind a bounded 1 req/s queue. Every caller is server-side.
  */
 async function nominatimSearch(
   params: URLSearchParams,
   signal?: AbortSignal,
 ): Promise<NominatimResponse[]> {
-  if (!isServer) {
-    const proxyParams = new URLSearchParams(params);
-    proxyParams.set('endpoint', 'search');
-    const response = await fetchWithTimeout(
-      `${NOMINATIM_API}?${proxyParams}`,
-      { headers: { 'Accept': 'application/json' } },
-      TIMEOUT_MS,
-      signal,
-    );
-    if (!response.ok) {
-      throw new Error(`Nominatim request failed: ${response.status}`);
-    }
-    return readNominatimJson(response);
-  }
-
   const keyedBase = getKeyedNominatimBase();
   if (keyedBase) {
     try {
@@ -202,76 +199,6 @@ export async function geocode(query: string, countryCode?: string): Promise<GeoR
   }));
 }
 
-export async function getPlaceSuggestions(
-  query: string,
-  limit: number = 5,
-  signal?: AbortSignal,
-): Promise<Array<{ name: string; displayName: string }>> {
-  if (!query || query.trim().length < 3) {
-    return [];
-  }
-
-  const params = new URLSearchParams({
-    q: query.trim(),
-    format: 'json',
-    addressdetails: '1',
-    limit: limit.toString()
-  });
-
-  try {
-    const data = await nominatimSearch(params, signal);
-
-    return data.map((item) => {
-      // Extract the most meaningful place name components
-      const addressParts = [];
-      
-      // Primary location (most specific)
-      if (item.address?.city) {
-        addressParts.push(item.address.city);
-      } else if (item.address?.town) {
-        addressParts.push(item.address.town);
-      } else if (item.address?.village) {
-        addressParts.push(item.address.village);
-      } else if (item.address?.county) {
-        addressParts.push(item.address.county);
-      } else if (item.address?.state_district) {
-        addressParts.push(item.address.state_district);
-      }
-      
-      // Secondary location (region)
-      if (item.address?.state && item.address.state !== addressParts[0]) {
-        addressParts.push(item.address.state);
-      }
-      
-      // Country (only if we have at least one other part)
-      if (item.address?.country && addressParts.length > 0) {
-        addressParts.push(item.address.country);
-      }
-      
-      // Build the short name, with validation
-      let shortName = addressParts.join(', ');
-      
-      // If the extracted name is too short or empty, use a cleaned version of display_name
-      if (!shortName || shortName.length < 3) {
-        // Take first 3 parts of display_name (usually city, state, country)
-        const displayParts = item.display_name.split(',').map(p => p.trim()).filter(p => p.length > 0);
-        shortName = displayParts.slice(0, 3).join(', ');
-      }
-      
-      return {
-        name: shortName,
-        displayName: item.display_name
-      };
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      return [];
-    }
-    console.warn('Place suggestion fetch failed:', error);
-    return [];
-  }
-}
-
 // Place types that make a usable search scope. Kept broad so cities, regions,
 // islands and country-level results all qualify.
 const AREA_TYPES = new Set([
@@ -286,7 +213,7 @@ export async function resolveLocation(
   preferredCountry?: string
 ): Promise<GeoResult | null> {
   const results = await geocode(query, preferredCountry);
-  
+
   if (results.length === 0) {
     return null;
   }
