@@ -149,7 +149,7 @@ export const ASSET_TYPE_MAP: Record<string, { osmTags: Record<string, string | s
     label: 'Rail Yard'
   },
   refinery: {
-    osmTags: { 'man_made': 'petroleum_well' },
+    osmTags: { 'industrial': 'refinery' },
     label: 'Refinery'
   },
   pipeline: {
@@ -273,7 +273,10 @@ export const ASSET_TYPE_MAP: Record<string, { osmTags: Record<string, string | s
     label: 'Quarry'
   },
   mine: {
-    osmTags: { 'landuse': 'quarry' },
+    osmTags: [
+      { 'man_made': 'mineshaft' },
+      { 'landuse': 'quarry' },
+    ],
     label: 'Mine'
   },
   oil_well: {
