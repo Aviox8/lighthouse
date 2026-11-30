@@ -1,6 +1,14 @@
 import { ParsedQuery, ASSET_TYPE_MAP, OPERATOR_ALIASES } from './types';
 
-const STRUCTURED_PATTERN = /^(?:type:|operator:|region:|country:|near:|radius:)/i;
+const TOKEN_NAMES = ['type', 'operator', 'region', 'country', 'near', 'radius'] as const;
+type TokenName = (typeof TOKEN_NAMES)[number];
+
+/**
+ * Finds structured tokens anywhere in a query, not only at the start. Values
+ * run to the next token or connective, so `near:New York` keeps both words
+ * instead of stopping at the first space.
+ */
+const TOKEN_SCAN_PATTERN = new RegExp(`(?:^|\\s)(${TOKEN_NAMES.join('|')})\\s*:`, 'gi');
 
 const TYPE_PATTERNS = [
   { pattern: /\bcell(?:phone|ular)?\s*(?:tower|mast)s?\b/i, type: 'cell_tower' },
@@ -224,13 +232,70 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function containsWord(haystack: string, needle: string): boolean {
-  if (!needle) return false;
-  return new RegExp(`\\b${escapeRegExp(needle)}\\b`, 'i').test(haystack);
+/**
+ * Split a query into structured tokens and free text.
+ *
+ * Values extend to the next token, but stop at a connective word so that
+ * "type:port near Rotterdam" keeps "near Rotterdam" as free text. Text that
+ * belongs to no token — including everything after a connective — is returned
+ * separately as `freeText`.
+ */
+function scanTokens(query: string): {
+  tokens: Partial<Record<TokenName, string>>;
+  freeText: string;
+} {
+  const matches = [...query.matchAll(TOKEN_SCAN_PATTERN)];
+  const tokens: Partial<Record<TokenName, string>> = {};
+
+  if (matches.length === 0) {
+    return { tokens, freeText: query };
+  }
+
+  const freeParts: string[] = [];
+  // Anything before the first token is free text (handles "data centers near:London").
+  freeParts.push(query.slice(0, matches[0].index));
+
+  // Where a token's value must stop: the next token, a connective, or the end.
+  const CONNECTOR = /\b(?:in|near|within|around|at|radius)\b/i;
+
+  for (let i = 0; i < matches.length; i += 1) {
+    const match = matches[i];
+    const name = match[1].toLowerCase() as TokenName;
+    const valueStart = (match.index ?? 0) + match[0].length;
+    const valueEnd = i + 1 < matches.length ? matches[i + 1].index : query.length;
+    const raw = query.slice(valueStart, valueEnd);
+
+    // radius is numeric: take the leading digits only. First one wins.
+    if (name === 'radius') {
+      const digits = raw.match(/\d+/);
+      if (digits && !tokens.radius) tokens.radius = digits[0];
+      continue;
+    }
+
+    const connector = raw.search(CONNECTOR);
+    const value = (connector >= 0 ? raw.slice(0, connector) : raw).trim();
+
+    if (value && !tokens[name]) tokens[name] = value;
+
+    // Text after the connector is free text again ("in New York", "near Rotterdam").
+    if (connector >= 0) freeParts.push(raw.slice(connector));
+  }
+
+  return { tokens, freeText: freeParts.join(' ').trim() };
 }
 
-function isStructuredQuery(query: string): boolean {
-  return STRUCTURED_PATTERN.test(query);
+/** True when text is a usable place name rather than token debris. */
+function looksGeographic(value: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 3 || trimmed.length >= 100) return false;
+  // Reject fragments like "operator:" or "near:London radius:60" that survive
+  // token stripping when the grammar is malformed.
+  if (/[:=]/.test(trimmed)) return false;
+  // Reject structured tokens that leaked into a value ("type:substation").
+  if (new RegExp(`^(?:${TOKEN_NAMES.join('|')})\\b`, 'i').test(trimmed)) return false;
+  // Require at least one letter so stray numbers do not geocode.
+  return /\p{L}/u.test(trimmed);
 }
 
 function parseStructured(query: string): ParsedQuery {
@@ -244,77 +309,94 @@ function parseStructured(query: string): ParsedQuery {
     raw: query
   };
 
-  const typeMatch = query.match(/type:([^\s]+)/i);
-  if (typeMatch) {
-    const typeKey = typeMatch[1].toLowerCase();
+  const { tokens, freeText } = scanTokens(query);
+  if (tokens.type) {
+    const typeKey = tokens.type.toLowerCase().replace(/\s+/g, '_');
     if (ASSET_TYPE_MAP[typeKey]) {
       result.type = typeKey;
     }
   }
 
-  const operatorMatch = query.match(/operator:([^\s]+)/i);
-  if (operatorMatch) {
-    result.operator = operatorMatch[1].toLowerCase().replace(/_/g, ' ');
+  if (tokens.operator) {
+    result.operator = tokens.operator.toLowerCase().replace(/_/g, ' ').trim() || null;
   }
 
-  const regionMatch = query.match(/region:([^\s]+)/i);
-  if (regionMatch) {
-    result.region = regionMatch[1].replace(/_/g, ' ');
+  if (tokens.region) {
+    result.region = tokens.region.replace(/_/g, ' ').trim() || null;
   }
 
-  const countryMatch = query.match(/country:([^\s]+)/i);
-  if (countryMatch) {
-    result.country = countryMatch[1].replace(/_/g, ' ');
+  if (tokens.country) {
+    result.country = tokens.country.replace(/_/g, ' ').trim() || null;
   }
 
-  const nearMatch = query.match(/near:([^\s]+)/i);
-  if (nearMatch) {
-    result.near = nearMatch[1].replace(/_/g, ' ');
+  if (tokens.near) {
+    result.near = tokens.near.replace(/_/g, ' ').trim() || null;
   }
 
-  const radiusMatch = query.match(/radius:(\d+)/i);
-  if (radiusMatch) {
-    result.radius = Math.min(parseInt(radiusMatch[1], 10), 500);
+  if (tokens.radius && /^\d+$/.test(tokens.radius)) {
+    result.radius = Math.min(parseInt(tokens.radius, 10), 500);
   }
 
   // Structured tokens are not the whole grammar: accept free text like
-  // "type:hospital in berlin" or "type:port near Rotterdam" by reading the
-  // geographic scope from what remains after the tokens.
-  const remainder = query
-    .replace(/(?:type|operator|region|country|near|radius):[^\s]+/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (remainder) {
-    const remainderRadius = remainder.match(RADIUS_PATTERN);
+  // "type:hospital in berlin" by reading geographic scope from what remains.
+  if (freeText) {
+    const remainderRadius = freeText.match(RADIUS_PATTERN);
     if (remainderRadius) {
       result.radius = Math.min(parseInt(remainderRadius[1], 10), 500);
     }
     const locationSource = remainderRadius
-      ? remainder.replace(RADIUS_PATTERN, ' ')
-      : remainder;
+      ? freeText.replace(RADIUS_PATTERN, ' ')
+      : freeText;
     const location = extractLocation(locationSource);
-    if (!result.region && location.region) result.region = location.region;
-    if (!result.near && location.near) result.near = location.near;
+    if (!result.region && looksGeographic(location.region)) {
+      result.region = location.region;
+    }
+    if (!result.near && looksGeographic(location.near)) {
+      result.near = location.near;
+    }
+
+    // A type or operator named in the free text still counts: "near:London
+    // power plants" is a power-plant search.
+    if (!result.type) result.type = extractType(locationSource);
+    if (!result.operator) {
+      result.operator = extractOperator(locationSource, location);
+    }
   }
 
   return result;
 }
 
-function extractOperator(query: string): string | null {
-  const normalized = query.toLowerCase();
-  
+function extractOperator(query: string, location: { region: string | null; near: string | null }): string | null {
+  // An alias inside the place name belongs to the place, not the operator:
+  // "power plants in orange county" is Orange County, not Orange the telco.
+  let searchable = query;
+  for (const place of [location.near, location.region]) {
+    if (!place) continue;
+    searchable = searchable.replace(
+      new RegExp(`\\b${escapeRegExp(place).replace(/\\ /g, '\\s+')}\\b`, 'i'),
+      ' ',
+    );
+  }
+
+  // Bare brand words are also ordinary English ("apple orchards", "meta
+  // analysis"), and a brand inside a place name belongs to the place. So only
+  // treat a word as an operator when it is immediately followed by an
+  // asset-type word: "orange towers" matches, "apple orchards" does not.
+  const TYPE_WORDS = [
+    'towers?', 'masts?', 'plants?', 'stations?', 'substations?', 'networks?',
+    'infrastructure', 'sites?', 'facilit(?:y|ies)', 'data\\s*cent(?:er|re)s?',
+  ];
+
   for (const [canonical, aliases] of Object.entries(OPERATOR_ALIASES)) {
-    if (containsWord(normalized, canonical)) {
-      return canonical;
-    }
-    for (const alias of aliases) {
-      if (containsWord(normalized, alias)) {
-        return canonical;
-      }
+    for (const name of [canonical, ...aliases]) {
+      const pattern = new RegExp(
+        `\\b${escapeRegExp(name)}\\b(?:\\s+\\w+){0,2}?\\s+(?:${TYPE_WORDS.join('|')})\\b`,
+        'i',
+      );
+      if (pattern.test(searchable)) return canonical;
     }
   }
-  
+
   return null;
 }
 
@@ -328,6 +410,8 @@ function extractType(query: string): string | null {
 }
 
 function extractLocation(query: string): { region: string | null; near: string | null } {
+  // Strip only asset-type words; operator aliases stay put so a place that
+  // shares a name with a brand keeps its full name.
   let cleanedQuery = query;
 
   for (const { pattern } of TYPE_PATTERNS) {
@@ -336,39 +420,27 @@ function extractLocation(query: string): { region: string | null; near: string |
       ' ',
     );
   }
-  
-  for (const [canonical, aliases] of Object.entries(OPERATOR_ALIASES)) {
-    cleanedQuery = cleanedQuery.replace(
-      new RegExp(`\\b${escapeRegExp(canonical)}\\b`, 'gi'),
-      ' ',
-    );
-    for (const alias of aliases) {
-      cleanedQuery = cleanedQuery.replace(
-        new RegExp(`\\b${escapeRegExp(alias)}\\b`, 'gi'),
-        ' ',
-      );
-    }
-  }
-  
+
   const nearMatch = query.match(NEAR_PATTERN);
   if (nearMatch) {
     return { region: null, near: nearMatch[1].trim() };
   }
-  
+
   const inMatch = cleanedQuery.match(IN_PATTERN);
   if (inMatch) {
     return { region: inMatch[1].trim(), near: null };
   }
-  
+
   cleanedQuery = cleanedQuery
     .replace(/\b(the|a|an|all|show|find|search|get|list)\b/gi, '')
+    .replace(/^\s*(?:at|in|near|around|within)\b\s*/i, '')
     .replace(/\s+/g, ' ')
     .trim();
-  
+
   if (cleanedQuery.length > 2 && cleanedQuery.length < 100) {
     return { region: cleanedQuery, near: null };
   }
-  
+
   return { region: null, near: null };
 }
 
@@ -384,12 +456,13 @@ function parseNatural(query: string): ParsedQuery {
   };
 
   result.type = extractType(query);
-  result.operator = extractOperator(query);
-  
+
   const location = extractLocation(query);
   result.region = location.region;
   result.near = location.near;
-  
+
+  result.operator = extractOperator(query, location);
+
   const radiusMatch = query.match(RADIUS_PATTERN);
   if (radiusMatch) {
     result.radius = Math.min(parseInt(radiusMatch[1], 10), 500);
@@ -398,9 +471,17 @@ function parseNatural(query: string): ParsedQuery {
   return result;
 }
 
+/**
+ * One grammar for every query.
+ *
+ * Structured tokens are pulled out first wherever they appear, then the
+ * remaining free text is read as a natural-language query. This is what makes
+ * `data centers near:London radius:60` work: the `near:`/`radius:` tokens are
+ * handled by the token pass and the leading "data centers" by the natural pass.
+ */
 export function parseQuery(query: string): ParsedQuery {
   const trimmed = query.trim();
-  
+
   if (!trimmed) {
     return {
       type: null,
@@ -413,11 +494,27 @@ export function parseQuery(query: string): ParsedQuery {
     };
   }
 
-  if (isStructuredQuery(trimmed)) {
-    return parseStructured(trimmed);
+  // Pull tokens out wherever they appear; the rest is natural language.
+  const { tokens, freeText } = scanTokens(trimmed);
+
+  const hasTokens = Object.keys(tokens).length > 0;
+
+  if (!hasTokens) {
+    return parseNatural(trimmed);
   }
 
-  return parseNatural(trimmed);
+  const result = parseStructured(trimmed);
+
+  // For mixed queries, let the natural pass fill anything the tokens left null.
+  if (freeText) {
+    const natural = parseNatural(freeText);
+    result.type ??= natural.type;
+    result.operator ??= natural.operator;
+    result.region ??= natural.region;
+    result.near ??= natural.near;
+  }
+
+  return result;
 }
 
 export function buildLocationQuery(parsed: ParsedQuery): string | null {

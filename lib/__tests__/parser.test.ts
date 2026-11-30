@@ -85,3 +85,60 @@ describe('structured queries with free-text scope', () => {
     expect(parsed.radius).toBe(40);
   });
 });
+
+describe('mixed structured + natural grammar', () => {
+  // Regression: the two grammars used to disagree, so a structured token in
+  // the middle of a natural query was silently swallowed into the place name.
+  it('reads a trailing near: token after natural text', () => {
+    const parsed = parseQuery('data centers near:London radius:60');
+    expect(parsed.type).toBe('data_center');
+    expect(parsed.near).toBe('London');
+    expect(parsed.region).toBeNull();
+    expect(parsed.radius).toBe(60);
+    expect(validateQuery(parsed).valid).toBe(true);
+  });
+
+  it('keeps multi-word token values together', () => {
+    const parsed = parseQuery('type:hospital near:New York');
+    expect(parsed.type).toBe('hospital');
+    expect(parsed.near).toBe('New York');
+  });
+
+  it('accepts underscores in token values', () => {
+    expect(parseQuery('type:hospital near:new_york').near).toBe('new york');
+  });
+
+  it('takes the first of duplicate radius tokens', () => {
+    expect(parseQuery('towers in london radius:40 radius:90').radius).toBe(40);
+  });
+
+  it('does not read a structured operator as a place name', () => {
+    const parsed = parseQuery('data centers operator:google');
+    expect(parsed.type).toBe('data_center');
+    expect(parsed.operator).toBe('google');
+    expect(parsed.region).toBeNull();
+    // No location at all, so the request is rejected rather than guessed.
+    expect(validateQuery(parsed).valid).toBe(false);
+  });
+});
+
+describe('place names that look like operators', () => {
+  // Regression: aliases were matched anywhere, so "orange county" became the
+  // operator Orange and the county disappeared.
+  it('keeps a brand-shaped place name intact', () => {
+    const parsed = parseQuery('power plants in orange county');
+    expect(parsed.type).toBe('power_plant');
+    expect(parsed.operator).toBeNull();
+    expect(parsed.region).toBe('orange county');
+  });
+
+  it('still detects an operator sitting next to an asset word', () => {
+    const parsed = parseQuery('vodafone towers in delhi');
+    expect(parsed.operator).toBe('vodafone');
+    expect(parsed.region).toBe('delhi');
+  });
+
+  it('does not treat an ordinary English word as an operator', () => {
+    expect(parseQuery('apple orchards in washington').operator).toBeNull();
+  });
+});
