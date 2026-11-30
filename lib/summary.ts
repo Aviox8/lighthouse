@@ -230,7 +230,9 @@ function buildSummary(
     provider,
     model,
     generatedAt: new Date().toISOString(),
-    fallback: options.fallback ?? provider !== 'openrouter',
+    // `fallback` means "no AI model wrote this" — only the local generator.
+    // Ollama and Exa are first-class providers, not fallbacks.
+    fallback: options.fallback ?? provider === 'local',
     degraded: options.degraded ?? false,
     sources: options.sources || [],
     groundingUsed: options.groundingUsed ?? false,

@@ -109,6 +109,14 @@ export default function SummaryCard({
               Fallback
             </span>
           )}
+          {summary.degraded && (
+            <span
+              className="summary-badge summary-badge-degraded"
+              title="Some reference providers or upstream services failed; this summary may be less complete."
+            >
+              Degraded
+            </span>
+          )}
           {summary.cached && (
             <span className="summary-badge summary-badge-cached">
               Cached

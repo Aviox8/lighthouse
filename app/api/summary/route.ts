@@ -145,6 +145,18 @@ function checkRateLimit(ip: string): RateLimitResult {
   return { allowed: true };
 }
 
+/**
+ * Give back one slot after an AI request that produced no AI summary. Without
+ * this, an outage of every provider would exhaust a visitor's daily allowance
+ * while serving them local text, and they would be locked out when the
+ * providers recovered.
+ */
+function releaseRateLimit(ip: string): void {
+  const bucket = rateBuckets.get(ip);
+  if (bucket && bucket.count > 0) bucket.count -= 1;
+  if (dailyCounter.count > 0) dailyCounter.count -= 1;
+}
+
 function getCachedSummary(key: string): Summary | null {
   const entry = summaryCache.get(key);
   if (!entry) return null;
@@ -248,7 +260,8 @@ export async function POST(request: NextRequest) {
       return summaryResponse(summary, false);
     }
 
-    const limit = checkRateLimit(getClientIp(request));
+    const clientIp = getClientIp(request);
+    const limit = checkRateLimit(clientIp);
     if (!limit.allowed) {
       console.warn(`[summary] rate limited (${limit.reason}); serving local fallback`);
       const notice =
@@ -264,6 +277,8 @@ export async function POST(request: NextRequest) {
 
     const summaryPromise = generateSummary(input, { allowAi: true })
       .then((summary) => {
+        // A local summary means no model was used, so the quota slot is refunded.
+        if (summary.provider === 'local') releaseRateLimit(clientIp);
         cacheSummary(cacheKey, summary);
         return summary;
       })
