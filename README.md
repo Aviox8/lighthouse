@@ -18,7 +18,7 @@ Lighthouse enables searching, monitoring, and analyzing real-world infrastructur
 - Surveillance cameras and emergency infrastructure
 - Transportation hubs (train stations, bus stations, taxi stands)
 
-And 230+ asset types across 30+ categories — the full, generated catalog is browsable at the site's `/types` route.
+And 230+ asset types, each mapped to exact OpenStreetMap tags — the full, generated catalog is browsable at the site's `/types` route.
 
 ## Architecture
 
@@ -557,7 +557,6 @@ app/
     ├── search/route.ts   # POST /api/search
     ├── summary/route.ts  # POST /api/summary (aggregate stats only)
     ├── mapillary/route.ts # GET /api/mapillary (optional imagery helper)
-    └── nominatim/route.ts
 
 components/
 ├── Navbar.tsx · Footer.tsx · SearchBar.tsx    # Site chrome + shared query field

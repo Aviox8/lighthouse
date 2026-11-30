@@ -20,8 +20,8 @@ export default function AboutPage() {
       <p>
         Lighthouse is a free, open-source tool for discovering physical-world
         infrastructure from OpenStreetMap data: telecom towers, power plants,
-        data centers, ports, hospitals, prisons, lighthouses — 230+ asset types
-        across 30+ categories. Type a query in plain language (
+        data centers, ports, hospitals, prisons, lighthouses — 230+ asset types,
+        each mapped to exact OpenStreetMap tags. Type a query in plain language (
         <code>wind farms near copenhagen</code>) or structured form (
         <code>type:data_center operator:google region:california</code>) and it
         maps, filters, and summarizes what OpenStreetMap knows. Marker popups

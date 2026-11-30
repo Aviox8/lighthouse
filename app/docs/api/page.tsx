@@ -23,9 +23,9 @@ export default function ApiDocsPage() {
         but the contract is
         stable enough to script against — subject to the{" "}
         <Link href="/policy">acceptable use policy</Link>. The workbench also
-        calls two internal <code>GET</code> helpers,{" "}
-        <code>/api/nominatim</code> and <code>/api/mapillary</code>; they exist
-        for the UI and are best-effort rather than a compatibility promise.
+        calls one internal <code>GET</code> helper, <code>/api/mapillary</code>,
+        for street-level imagery; it exists for the UI and is best-effort rather
+        than a compatibility promise.
       </p>
 
       <h2>Authentication</h2>

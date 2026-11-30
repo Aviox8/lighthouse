@@ -19,9 +19,9 @@ export default function OperationsPage() {
     >
       <p>
         Lighthouse is one Next.js application. Its stable API is two{" "}
-        <code>POST</code> endpoints; <code>/api/nominatim</code> and{" "}
-        <code>/api/mapillary</code> are internal <code>GET</code> helpers used
-        by the UI. The public instance runs on Vercel, but the same build runs on
+        <code>POST</code> endpoints; <code>/api/mapillary</code> is an internal{" "}
+        <code>GET</code> helper used by the UI. The public instance runs on
+        Vercel, but the same build runs on
         any host with Node.js 22 and outbound HTTPS. There is no database, no
         object storage, and no queue: every piece of state is an in-memory cache
         or counter that resets when the process restarts.

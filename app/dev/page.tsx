@@ -169,7 +169,7 @@ npm run lint && npm run typecheck && npm test && npm run build`}</CodeBlock>
   license/ legal/ policy/ terms/ privacy/
   api/search/route.ts   # POST /api/search → parser → geo → overpass
   api/summary/route.ts  # POST /api/summary → rate limit → cache → providers
-  api/nominatim/route.ts
+  api/mapillary/route.ts # GET /api/mapillary → nearest street-level image
   globals.css           # the entire design system
 components/
   Navbar, Footer, StaticPage, CodeBlock, SearchBar, GithubIcon
