@@ -7,6 +7,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import SearchBar from "@/components/SearchBar";
 import GithubIcon from "@/components/GithubIcon";
+import { EXAMPLE_QUERIES, PARSED_EXAMPLES } from "@/lib/examples";
 
 export const metadata: Metadata = {
   title: "Physical infrastructure search",
@@ -15,22 +16,6 @@ export const metadata: Metadata = {
 };
 
 const SOURCE_URL = "https://github.com/Aviox8/lighthouse";
-
-/** Example queries must match the real grammar — radius is in kilometres. */
-const EXAMPLE_QUERIES = [
-  { label: "cell towers in Berlin", query: "cell towers in Berlin radius:40" },
-  {
-    label: "data centers near London",
-    query: "data centers near:London radius:60",
-  },
-  {
-    label: "wind farms near Copenhagen",
-    query: "wind farms near Copenhagen radius:120",
-  },
-  { label: "substations in New York", query: "type:substation in New York radius:80" },
-  { label: "ports near Rotterdam", query: "type:port near:Rotterdam radius:70" },
-  { label: "hospitals in Mumbai", query: "type:hospital in mumbai" },
-];
 
 const PREVIEW_RESULTS = [
   { name: "Wind farm", meta: "12 turbines · operational", distance: "0.8 km" },
@@ -48,26 +33,11 @@ const QUERY_TOKENS = [
   { token: "radius:", meaning: "Radius in km", example: "radius:80" },
 ];
 
-const PARSED_EXAMPLES = [
-  {
-    input: "wind farms near Copenhagen radius:120",
-    output: "type:wind near:copenhagen radius:120",
-  },
-  {
-    input: "telecom towers in Karnataka",
-    output: "type:telecom region:karnataka",
-  },
-  {
-    input: "data centers operator:google",
-    output: "type:data_center operator:google",
-  },
-];
-
 const CAPABILITIES = [
   {
     index: "01 / Catalog",
     title: "230+ asset types",
-    body: "Telecom, energy, transport, utilities, public safety and more — mapped to OpenStreetMap tags across 30+ categories.",
+    body: "Telecom, energy, transport, utilities, public safety and more — each mapped to exact OpenStreetMap tags.",
     href: "/types",
     link: "Browse the catalog",
   },
