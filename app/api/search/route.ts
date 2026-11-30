@@ -112,7 +112,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<SearchRes
       );
     }
 
-    const queryResult = await executeQuery(overpassQuery);
+    const queryResult = await executeQuery(overpassQuery, { preferredType: parsed.type });
     const stats = calculateStats(queryResult.assets);
 
     const result: SearchResult = {
