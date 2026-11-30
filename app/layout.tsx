@@ -15,15 +15,41 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
+/**
+ * Absolute URLs are required for Open Graph and canonical links. Without a
+ * `metadataBase`, Next.js cannot render `og:image` at all and warns on every
+ * build. Localhost keeps local previews and tests working.
+ */
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+
+const DESCRIPTION =
+  "Search OpenStreetMap infrastructure by place, type, or operator. 230+ asset types, an interactive map, and aggregate summaries. Open source, no account.";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: {
     default: "Lighthouse",
     template: "%s — Lighthouse",
   },
-  description:
-    "Search OpenStreetMap infrastructure by place, type, or operator. 230+ asset types, an interactive map, and aggregate summaries. Open source, no account.",
+  description: DESCRIPTION,
   applicationName: "Lighthouse",
   robots: "index, follow",
+  alternates: {
+    canonical: "/",
+  },
+  openGraph: {
+    type: "website",
+    siteName: "Lighthouse",
+    title: "Lighthouse — physical infrastructure search",
+    description: DESCRIPTION,
+    url: "/",
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Lighthouse — physical infrastructure search",
+    description: DESCRIPTION,
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
